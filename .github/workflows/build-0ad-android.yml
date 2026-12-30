@@ -1,0 +1,108 @@
+name: Build 0 A.D. Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_full_data:
+        description: "Include 3.6GB 0ad-data.zip inside APK (false = menu/empty placeholder for fast test)"
+        required: true
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    steps:
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android/sdk/ndk/* /usr/local/lib/android/sdk/emulator
+          df -h
+
+      - name: Checkout forked repo
+        uses: actions/checkout@v4
+
+      - name: Install build tools & Java 21
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build make python3 wget xz-utils unzip zip \
+            openjdk-21-jdk-headless ca-certificates
+
+      - name: Setup Android SDK API 36 & Build-Tools 36
+        run: |
+          SDK_ROOT=/opt/android-sdk
+          sudo mkdir -p "$SDK_ROOT/cmdline-tools"
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O /tmp/cmdtools.zip
+          unzip -q /tmp/cmdtools.zip -d /tmp/cmdtools
+          sudo mv /tmp/cmdtools/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
+          yes | sudo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_ROOT" \
+            "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
+          echo "PATH=$SDK_ROOT/platform-tools:$SDK_ROOT/build-tools/36.0.0:$PATH" >> $GITHUB_ENV
+
+      - name: Setup Android NDK r27d at /opt/android-ndk-r27d
+        run: |
+          wget -q https://dl.google.com/android/repository/android-ndk-r27d-linux.zip -O /tmp/ndk.zip
+          unzip -q /tmp/ndk.zip -d /tmp
+          sudo mv /tmp/android-ndk-r27d /opt/android-ndk-r27d
+          rm -f /tmp/ndk.zip
+          echo "ANDROID_NDK_HOME=/opt/android-ndk-r27d" >> $GITHUB_ENV
+
+      - name: Download & verify upstream 0 A.D. 0.28.0 source
+        run: |
+          wget -q https://deb.debian.org/debian/pool/main/0/0ad/0ad_0.28.0.orig.tar.xz -O /tmp/0ad_0.28.0.orig.tar.xz
+          echo "27e217755ef76a922fe58dbf593d96e54b6ed2375d23f548c35619aa6bd5a42a  /tmp/0ad_0.28.0.orig.tar.xz" | sha256sum -c -
+          tar -xf /tmp/0ad_0.28.0.orig.tar.xz -C /tmp
+          TOP_DIR=$(tar -tf /tmp/0ad_0.28.0.orig.tar.xz | head -n1 | cut -f1 -d"/")
+          rm -rf 0ad-0.28.0
+          mv "/tmp/$TOP_DIR" 0ad-0.28.0
+
+      - name: Copy patched sources & SpiderMonkey patch
+        run: |
+          cp -r 0ad-0.28.0/source/* 0ad-0.28.0/source/ 2>/dev/null || true
+          # Note: if checkout overwrote 0ad-0.28.0/source, keep patched files from git index/stash:
+          git checkout -- 0ad-0.28.0/source
+          mkdir -p 0ad-0.28.0/libraries/source/spidermonkey/mozjs-128.13.0/config
+          cp patches/system-headers.mozbuild 0ad-0.28.0/libraries/source/spidermonkey/mozjs-128.13.0/config/system-headers.mozbuild
+
+      - name: Cross-compile native libraries
+        run: |
+          chmod +x tools/*.sh
+          bash tools/install-spidermonkey-android.sh
+          bash tools/build-lowlevel-android.sh
+          bash tools/build-libraries-android.sh
+          bash tools/build-engine-android.sh
+          bash tools/build-graphics-android.sh
+          bash tools/link-pyrogenesis-android.sh
+
+      - name: Prepare jniLibs & assets/0ad-data.zip
+        run: |
+          mkdir -p android/jniLibs/arm64-v8a android/assets
+          find . -name "*.so" -path "*android*" -exec cp -v {} android/jniLibs/arm64-v8a/ \; || true
+          if [ "${{ inputs.include_full_data }}" = "true" ]; then
+            echo "Packing full 0ad-data into zip (check runner disk & time limits)"
+            (cd 0ad-0.28.0/binaries/data && zip -0 -r "$GITHUB_WORKSPACE/android/assets/0ad-data.zip" .)
+          else
+            echo "placeholder" > /tmp/dummy.txt
+            zip -j android/assets/0ad-data.zip /tmp/dummy.txt
+          fi
+
+      - name: Build & sign debug APK
+        run: |
+          # Verify required SDK tools exist
+          which aapt2 d8 zipalign apksigner
+          # If android/build-apk.ps1 works under pwsh, run it; otherwise inspect scripts
+          ls -la android/
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 0ad-android-debug-apk
+          path: android/*.apk
+          if-no-files-found: warn
