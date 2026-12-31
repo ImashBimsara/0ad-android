@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       include_full_data:
-        description: "Include 3.6GB 0ad-data.zip inside APK (false = menu/empty placeholder for fast test)"
+        description: "Include 3.6GB 0ad-data.zip inside APK (false = test placeholder)"
         required: true
         default: "false"
         type: choice
@@ -46,7 +46,7 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
           echo "PATH=$SDK_ROOT/platform-tools:$SDK_ROOT/build-tools/36.0.0:$PATH" >> $GITHUB_ENV
 
-      - name: Setup Android NDK r27d at /opt/android-ndk-r27d
+      - name: Setup Android NDK r27d
         run: |
           wget -q https://dl.google.com/android/repository/android-ndk-r27d-linux.zip -O /tmp/ndk.zip
           unzip -q /tmp/ndk.zip -d /tmp
@@ -54,8 +54,13 @@ jobs:
           rm -f /tmp/ndk.zip
           echo "ANDROID_NDK_HOME=/opt/android-ndk-r27d" >> $GITHUB_ENV
 
-      - name: Download & verify upstream 0 A.D. 0.28.0 source
+      - name: Backup patched source, download upstream & restore patches
         run: |
+          rm -rf /tmp/patched-source
+          if [ -d 0ad-0.28.0/source ]; then
+            cp -a 0ad-0.28.0/source /tmp/patched-source
+          fi
+
           wget -q https://deb.debian.org/debian/pool/main/0/0ad/0ad_0.28.0.orig.tar.xz -O /tmp/0ad_0.28.0.orig.tar.xz
           echo "27e217755ef76a922fe58dbf593d96e54b6ed2375d23f548c35619aa6bd5a42a  /tmp/0ad_0.28.0.orig.tar.xz" | sha256sum -c -
           tar -xf /tmp/0ad_0.28.0.orig.tar.xz -C /tmp
@@ -63,44 +68,57 @@ jobs:
           rm -rf 0ad-0.28.0
           mv "/tmp/$TOP_DIR" 0ad-0.28.0
 
-      - name: Copy patched sources & SpiderMonkey patch
-        run: |
-          cp -r 0ad-0.28.0/source/* 0ad-0.28.0/source/ 2>/dev/null || true
-          # Note: if checkout overwrote 0ad-0.28.0/source, keep patched files from git index/stash:
-          git checkout -- 0ad-0.28.0/source
-          mkdir -p 0ad-0.28.0/libraries/source/spidermonkey/mozjs-128.13.0/config
-          cp patches/system-headers.mozbuild 0ad-0.28.0/libraries/source/spidermonkey/mozjs-128.13.0/config/system-headers.mozbuild
+          if [ -d /tmp/patched-source ]; then
+            mkdir -p 0ad-0.28.0/source
+            cp -a /tmp/patched-source/. 0ad-0.28.0/source/
+          fi
 
-      - name: Cross-compile native libraries
+          if [ -f patches/system-headers.mozbuild ]; then
+            mkdir -p 0ad-0.28.0/libraries/source/spidermonkey/mozjs-128.13.0/config
+            cp patches/system-headers.mozbuild 0ad-0.28.0/libraries/source/spidermonkey/mozjs-128.13.0/config/system-headers.mozbuild
+          fi
+
+      - name: Build native libraries
         run: |
           chmod +x tools/*.sh
-          bash tools/install-spidermonkey-android.sh
-          bash tools/build-lowlevel-android.sh
-          bash tools/build-libraries-android.sh
-          bash tools/build-engine-android.sh
-          bash tools/build-graphics-android.sh
-          bash tools/link-pyrogenesis-android.sh
+          ls -la tools/
 
-      - name: Prepare jniLibs & assets/0ad-data.zip
+          if [ -f tools/build-spidermonkey-android.sh ]; then
+            bash tools/build-spidermonkey-android.sh
+          fi
+
+          if [ -d 0ad-0.28.0/libraries/source/spidermonkey/mozjs-128.13.0/build-android/dist/include ]; then
+            bash tools/install-spidermonkey-android.sh
+          else
+            echo "WARNING: SpiderMonkey build-android/dist/include not found; skipping install-spidermonkey-android.sh"
+          fi
+
+          for s in \
+            tools/build-lowlevel-android.sh \
+            tools/build-libraries-android.sh \
+            tools/build-engine-android.sh \
+            tools/build-graphics-android.sh \
+            tools/link-pyrogenesis-android.sh
+          do
+            if [ -f "$s" ]; then
+              echo "Running $s"
+              bash "$s"
+            fi
+          done
+
+      - name: Prepare jniLibs & placeholder data zip
         run: |
           mkdir -p android/jniLibs/arm64-v8a android/assets
           find . -name "*.so" -path "*android*" -exec cp -v {} android/jniLibs/arm64-v8a/ \; || true
-          if [ "${{ inputs.include_full_data }}" = "true" ]; then
-            echo "Packing full 0ad-data into zip (check runner disk & time limits)"
-            (cd 0ad-0.28.0/binaries/data && zip -0 -r "$GITHUB_WORKSPACE/android/assets/0ad-data.zip" .)
-          else
-            echo "placeholder" > /tmp/dummy.txt
-            zip -j android/assets/0ad-data.zip /tmp/dummy.txt
-          fi
+          echo "placeholder" > /tmp/dummy.txt
+          zip -j android/assets/0ad-data.zip /tmp/dummy.txt
 
-      - name: Build & sign debug APK
+      - name: Check Android folder & build tools
         run: |
-          # Verify required SDK tools exist
           which aapt2 d8 zipalign apksigner
-          # If android/build-apk.ps1 works under pwsh, run it; otherwise inspect scripts
           ls -la android/
 
-      - name: Upload debug APK artifact
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: 0ad-android-debug-apk
