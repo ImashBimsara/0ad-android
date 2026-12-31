@@ -78,33 +78,28 @@ jobs:
             cp patches/system-headers.mozbuild 0ad-0.28.0/libraries/source/spidermonkey/mozjs-128.13.0/config/system-headers.mozbuild
           fi
 
+      
       - name: Build native libraries
         run: |
           chmod +x tools/*.sh
-          ls -la tools/
+          echo "=== SpiderMonkey check ==="
+          find 0ad-0.28.0/libraries/source/spidermonkey -maxdepth 3 -name "mach" 2>/dev/null || true
+          ls -la 0ad-0.28.0/libraries/source/spidermonkey 2>/dev/null || true
 
-          if [ -f tools/build-spidermonkey-android.sh ]; then
-            bash tools/build-spidermonkey-android.sh
-          fi
+          echo "=== build-spidermonkey-android.sh contents ==="
+          head -n 35 tools/build-spidermonkey-android.sh
 
-          if [ -d 0ad-0.28.0/libraries/source/spidermonkey/mozjs-128.13.0/build-android/dist/include ]; then
-            bash tools/install-spidermonkey-android.sh
-          else
-            echo "WARNING: SpiderMonkey build-android/dist/include not found; skipping install-spidermonkey-android.sh"
-          fi
-
-          for s in \
-            tools/build-lowlevel-android.sh \
-            tools/build-libraries-android.sh \
-            tools/build-engine-android.sh \
-            tools/build-graphics-android.sh \
-            tools/link-pyrogenesis-android.sh
-          do
-            if [ -f "$s" ]; then
-              echo "Running $s"
-              bash "$s"
+          SM_DIR=$(dirname "$(find 0ad-0.28.0/libraries/source/spidermonkey -maxdepth 3 -name "mach" 2>/dev/null | head -n1)")
+          if [ -n "$SM_DIR" ]; then
+            echo "Found mach in: $SM_DIR"
+            if [ -f tools/apply-termux-spidermonkey-patches.sh ]; then
+              bash tools/apply-termux-spidermonkey-patches.sh || true
             fi
-          done
+            bash tools/build-spidermonkey-android.sh
+          else
+            echo "ERROR: mach not found under 0ad-0.28.0/libraries/source/spidermonkey"
+            exit 1
+          fi
 
       - name: Prepare jniLibs & placeholder data zip
         run: |
