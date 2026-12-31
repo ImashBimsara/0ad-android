@@ -55,11 +55,17 @@ jobs:
           echo "ANDROID_NDK_HOME=/opt/android-ndk-r27d" >> $GITHUB_ENV
           echo "ANDROID_NDK=/opt/android-ndk-r27d" >> $GITHUB_ENV
 
-      - name: Backup patched source, download upstream & restore patches
+      - name: Backup patched source & spidermonkey assets, download upstream
         run: |
-          rm -rf /tmp/patched-source
+          rm -rf /tmp/patched-source /tmp/sm-backup
           if [ -d 0ad-0.28.0/source ]; then
             cp -a 0ad-0.28.0/source /tmp/patched-source
+          fi
+          if [ -d 0ad-0.28.0/libraries/source/spidermonkey ]; then
+            mkdir -p /tmp/sm-backup
+            cp -a 0ad-0.28.0/libraries/source/spidermonkey/mozjs-128.13.0.tar.xz /tmp/sm-backup/ 2>/dev/null || true
+            cp -a 0ad-0.28.0/libraries/source/spidermonkey/patches /tmp/sm-backup/ 2>/dev/null || true
+            cp -a 0ad-0.28.0/libraries/source/spidermonkey/mozconfig /tmp/sm-backup/ 2>/dev/null || true
           fi
 
           wget -q https://deb.debian.org/debian/pool/main/0/0ad/0ad_0.28.0.orig.tar.xz -O /tmp/0ad_0.28.0.orig.tar.xz
@@ -74,32 +80,56 @@ jobs:
             cp -a /tmp/patched-source/. 0ad-0.28.0/source/
           fi
 
+          SM_ROOT="0ad-0.28.0/libraries/source/spidermonkey"
+          mkdir -p "$SM_ROOT"
+          if [ -f /tmp/sm-backup/mozjs-128.13.0.tar.xz ]; then
+            cp -a /tmp/sm-backup/mozjs-128.13.0.tar.xz "$SM_ROOT/"
+          fi
+          if [ -d /tmp/sm-backup/patches ]; then
+            cp -a /tmp/sm-backup/patches "$SM_ROOT/"
+          fi
+          if [ -f /tmp/sm-backup/mozconfig ] && [ ! -f "$SM_ROOT/mozconfig.android" ]; then
+            cp -a /tmp/sm-backup/mozconfig "$SM_ROOT/mozconfig.android"
+          fi
           if [ -f patches/system-headers.mozbuild ]; then
-            mkdir -p 0ad-0.28.0/libraries/source/spidermonkey/mozjs-128.13.0/config
-            cp patches/system-headers.mozbuild 0ad-0.28.0/libraries/source/spidermonkey/mozjs-128.13.0/config/system-headers.mozbuild
+            mkdir -p "$SM_ROOT/mozjs-128.13.0/config"
+            cp patches/system-headers.mozbuild "$SM_ROOT/mozjs-128.13.0/config/system-headers.mozbuild"
           fi
 
       - name: Build native libraries
         run: |
           chmod +x tools/*.sh
           SM_ROOT="0ad-0.28.0/libraries/source/spidermonkey"
-          echo "=== SpiderMonkey tree ==="
-          ls -la "$SM_ROOT" || true
+          if [ -f "$SM_ROOT/mozjs-128.13.0.tar.xz" ]; then
+            echo "Extracting mozjs-128.13.0.tar.xz..."
+            rm -rf "$SM_ROOT/mozjs-128.13.0"
+            tar -xf "$SM_ROOT/mozjs-128.13.0.tar.xz" -C "$SM_ROOT"
+          fi
 
           MACH_PATH=$(find "$SM_ROOT" -maxdepth 4 -name "mach" -type f 2>/dev/null | head -n1 || true)
           if [ -z "$MACH_PATH" ]; then
-            echo "mach not found inside $SM_ROOT (SpiderMonkey source is not extracted in upstream tarball or repo)."
-            echo "Checking mozconfig.android / build-spidermonkey-android.sh:"
-            ls -la "$SM_ROOT/mozconfig.android" 2>/dev/null || true
+            echo "ERROR: mach still not found inside $SM_ROOT"
+            ls -la "$SM_ROOT" || true
             exit 1
           fi
-
           echo "Found mach at: $MACH_PATH"
+
+          if [ -d "$SM_ROOT/patches" ]; then
+            for p in "$SM_ROOT/patches"/*.patch; do
+              [ -f "$p" ] && (cd "$SM_ROOT/mozjs-128.13.0" && patch -p1 --forward < "$p" || true)
+            done
+          fi
+          if [ -f patches/system-headers.mozbuild ]; then
+            mkdir -p "$SM_ROOT/mozjs-128.13.0/config"
+            cp patches/system-headers.mozbuild "$SM_ROOT/mozjs-128.13.0/config/system-headers.mozbuild"
+          fi
+
           if [ -f "$SM_ROOT/mozconfig.android" ]; then
             bash tools/build-spidermonkey-android.sh configure
             bash tools/build-spidermonkey-android.sh build
           else
-            echo "mozconfig.android missing; skipping build-spidermonkey-android.sh"
+            echo "ERROR: mozconfig.android missing in $SM_ROOT"
+            exit 1
           fi
 
           if [ -d "$SM_ROOT/mozjs-128.13.0/build-android/dist/include" ]; then
