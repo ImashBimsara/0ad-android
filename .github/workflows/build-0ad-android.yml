@@ -53,6 +53,7 @@ jobs:
           sudo mv /tmp/android-ndk-r27d /opt/android-ndk-r27d
           rm -f /tmp/ndk.zip
           echo "ANDROID_NDK_HOME=/opt/android-ndk-r27d" >> $GITHUB_ENV
+          echo "ANDROID_NDK=/opt/android-ndk-r27d" >> $GITHUB_ENV
 
       - name: Backup patched source, download upstream & restore patches
         run: |
@@ -78,28 +79,55 @@ jobs:
             cp patches/system-headers.mozbuild 0ad-0.28.0/libraries/source/spidermonkey/mozjs-128.13.0/config/system-headers.mozbuild
           fi
 
-      
       - name: Build native libraries
         run: |
           chmod +x tools/*.sh
-          echo "=== SpiderMonkey check ==="
-          find 0ad-0.28.0/libraries/source/spidermonkey -maxdepth 3 -name "mach" 2>/dev/null || true
-          ls -la 0ad-0.28.0/libraries/source/spidermonkey 2>/dev/null || true
+          SM_ROOT="0ad-0.28.0/libraries/source/spidermonkey"
+          echo "=== SpiderMonkey tree ==="
+          ls -la "$SM_ROOT" || true
 
-          echo "=== build-spidermonkey-android.sh contents ==="
-          head -n 35 tools/build-spidermonkey-android.sh
-
-          SM_DIR=$(dirname "$(find 0ad-0.28.0/libraries/source/spidermonkey -maxdepth 3 -name "mach" 2>/dev/null | head -n1)")
-          if [ -n "$SM_DIR" ]; then
-            echo "Found mach in: $SM_DIR"
-            if [ -f tools/apply-termux-spidermonkey-patches.sh ]; then
-              bash tools/apply-termux-spidermonkey-patches.sh || true
-            fi
-            bash tools/build-spidermonkey-android.sh
-          else
-            echo "ERROR: mach not found under 0ad-0.28.0/libraries/source/spidermonkey"
+          MACH_PATH=$(find "$SM_ROOT" -maxdepth 4 -name "mach" -type f 2>/dev/null | head -n1 || true)
+          if [ -z "$MACH_PATH" ]; then
+            echo "mach not found inside $SM_ROOT (SpiderMonkey source is not extracted in upstream tarball or repo)."
+            echo "Checking mozconfig.android / build-spidermonkey-android.sh:"
+            ls -la "$SM_ROOT/mozconfig.android" 2>/dev/null || true
             exit 1
           fi
+
+          echo "Found mach at: $MACH_PATH"
+          if [ -f "$SM_ROOT/mozconfig.android" ]; then
+            bash tools/build-spidermonkey-android.sh configure
+            bash tools/build-spidermonkey-android.sh build
+          else
+            echo "mozconfig.android missing; skipping build-spidermonkey-android.sh"
+          fi
+
+          if [ -d "$SM_ROOT/mozjs-128.13.0/build-android/dist/include" ]; then
+            bash tools/install-spidermonkey-android.sh
+          fi
+
+          for s in \
+            tools/build-sdl2-android.sh \
+            tools/build-gloox-android.sh \
+            tools/build-lowlevel-android.sh \
+            tools/build-mocks-real-android.sh \
+            tools/build-tinygettext-android.sh \
+            tools/build-network-android.sh \
+            tools/build-scriptinterface-android.sh \
+            tools/build-simulation2-android.sh \
+            tools/build-lobby-android.sh \
+            tools/build-engine-android.sh \
+            tools/build-gui-android.sh \
+            tools/build-graphics-android.sh \
+            tools/build-misc-android.sh \
+            tools/build-main-object-android.sh \
+            tools/link-pyrogenesis-android.sh
+          do
+            if [ -f "$s" ]; then
+              echo "Running $s"
+              bash "$s"
+            fi
+          done
 
       - name: Prepare jniLibs & placeholder data zip
         run: |
